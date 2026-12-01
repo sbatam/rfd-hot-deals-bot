@@ -3,7 +3,8 @@
 RFD Hot Deals -> Telegram
 
 Watches the RedFlagDeals Hot Deals forum (newest threads first) and posts each
-new thread's title and link to a Telegram group.
+new thread's title and link to a Telegram group. Only threads first posted
+today (Toronto time) are posted; older threads that get a new reply are skipped.
 
 Modes
   python rfd_bot.py            run one check, then exit (for cron / GitHub Actions)
@@ -31,7 +32,9 @@ import re
 import sys
 import time
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 from bs4 import BeautifulSoup
@@ -61,6 +64,7 @@ class Deal:
     id: int
     title: str
     url: str
+    post_date: date | None = None
 
 
 # ---------------------------------------------------------------- config
@@ -102,7 +106,17 @@ def fetch_from_api(session: requests.Session) -> list[Deal]:
         if dealer and not title.lower().startswith(("[" + dealer.lower(), dealer.lower())):
             title = f"[{dealer}] {title}"
         url = path if path.startswith("http") else f"{BASE}{path or f'/-{tid}/'}"
-        deals.append(Deal(int(tid), title, url))
+        post_date = None
+        raw_post_time = t.get("post_time")
+        if raw_post_time:
+            try:
+                posted_at = datetime.fromisoformat(raw_post_time)
+                if posted_at.tzinfo is None:
+                    posted_at = posted_at.replace(tzinfo=timezone.utc)
+                post_date = posted_at.astimezone(ZoneInfo("America/Toronto")).date()
+            except ValueError:
+                post_date = None
+        deals.append(Deal(int(tid), title, url, post_date))
     if not deals:
         raise ValueError("API returned no topics")
     return deals
@@ -227,7 +241,16 @@ def check_once(session: requests.Session, cfg: dict) -> int:
     seen = set(state["seen"])
     deals = fetch_deals(session)
 
-    new = sorted((d for d in deals if d.id not in seen), key=lambda d: d.id)  # oldest first
+    # Only post deals that went up today (Toronto time). Old threads that get a
+    # new reply jump back to page 1, but they are not new deals.
+    today = datetime.now(ZoneInfo("America/Toronto")).date()
+    fresh = [d for d in deals if d.post_date is None or d.post_date == today]
+    skipped_old = [d for d in deals if d.post_date is not None and d.post_date != today]
+    if skipped_old:
+        log.info("Skipping %d threads posted before today", len(skipped_old))
+        seen.update(d.id for d in skipped_old)
+
+    new = sorted((d for d in fresh if d.id not in seen), key=lambda d: d.id)  # oldest first
 
     if not state.get("initialized") and not cfg["post_on_first_run"]:
         log.info("First run: recorded %d current threads, nothing posted", len(deals))
