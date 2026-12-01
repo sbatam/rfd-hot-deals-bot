@@ -211,7 +211,10 @@ def load_state(path: Path) -> dict:
 
 
 def save_state(path: Path, state: dict) -> None:
-    state["seen"] = sorted(set(state["seen"]))[-1000:]  # keep it small
+    # Keep the last 50000 seen IDs. The old 1000 cap dropped older IDs once the
+    # bot had posted more than 1000 deals, so old-but-still-active threads were
+    # treated as new and re-posted on every run.
+    state["seen"] = sorted(set(state["seen"]))[-50000:]
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state))
     tmp.replace(path)
